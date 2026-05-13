@@ -38,6 +38,27 @@ def _leader_fetch_timeout_s() -> float:
         return 15.0
 
 
+def _http_post_json(url: str, timeout_s: float = 5.0) -> Any:
+    req = urllib.request.Request(url, method="POST", headers={"Accept": "application/json", "Content-Type": "application/json"}, data=b"{}")
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        data = resp.read()
+    return json.loads(data.decode("utf-8"))
+
+
+def trigger_leader_recovery(base_url: str, timeout_s: float | None = None) -> tuple[bool, str, dict[str, Any] | None]:
+    base = base_url.rstrip("/")
+    t = timeout_s if timeout_s is not None else _leader_fetch_timeout_s()
+    url = f"{base}/api/recover"
+    try:
+        payload = _http_post_json(url, timeout_s=t)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        return False, f"recover_failed:{exc}", None
+
+    if not isinstance(payload, dict):
+        return False, "recover_invalid_response", None
+    return True, "ok", payload
+
+
 def fetch_peer_chain(base_url: str, timeout_s: float | None = None) -> PeerChain:
     base = base_url.rstrip("/")
     t = timeout_s if timeout_s is not None else _leader_fetch_timeout_s()

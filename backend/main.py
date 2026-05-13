@@ -34,9 +34,24 @@ from .storage import (
 )
 
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT_DIR / ".env", override=False)
+except ImportError:
+    env_file = ROOT_DIR / ".env"
+    if env_file.exists():
+        with open(env_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip())
+
 app = FastAPI(title="DocumentChain API")
 FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
-ROOT_DIR = Path(__file__).resolve().parent.parent
 NODE_ROLE = os.environ.get("NODE_ROLE", "leader").strip().lower()  # leader | replica
 _cors_extra = os.environ.get("CORS_EXTRA_ORIGINS", "")
 _cors_origins = [
@@ -141,8 +156,8 @@ def startup() -> None:
     else:
         logging.getLogger(__name__).info("Startup verify OK")
 
-    # Background verifier every 30s
-    BackgroundVerifier(manager.verify_local, on_corruption, interval_s=30.0).start()
+    # Background verifier every 15s to detect leader corruption and trigger recovery quickly.
+    BackgroundVerifier(manager.verify_local, on_corruption, interval_s=15.0).start()
 
 
 @app.get("/api/health")

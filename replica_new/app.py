@@ -23,9 +23,17 @@ except OSError:
 try:
     from dotenv import load_dotenv
 
-    load_dotenv(ROOT_DIR / ".env")
+    load_dotenv(ROOT_DIR / ".env", override=True)
 except ImportError:
-    pass
+    # Fallback: tự đọc .env nếu không có dotenv
+    env_file = ROOT_DIR / ".env"
+    if env_file.exists():
+        with open(env_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, value = line.split("=", 1)
+                    os.environ[key.strip()] = value.strip()
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -43,6 +51,12 @@ def _configure_logging() -> None:
         level=getattr(logging, level, logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+
+_configure_logging()
+logger = logging.getLogger("replica")
+
+logger.info(f"Environment loaded, LEADER_URL={os.environ.get('LEADER_URL', 'NOT_SET')}")
 
 
 class AddBlockRequest(BaseModel):
@@ -143,7 +157,7 @@ def startup() -> None:
     BackgroundVerifier(manager.verify_local, on_corruption, interval_s=verify_interval).start()
 
     leader_url = os.environ.get("LEADER_URL", "").strip()
-    sync_interval = float(os.environ.get("LEADER_SYNC_INTERVAL_S", "5"))
+    sync_interval = float(os.environ.get("LEADER_SYNC_INTERVAL_S", "15"))
     if leader_url and sync_interval > 0:
         BackgroundLeaderSync(_leader_sync_tick, interval_s=sync_interval).start()
     elif leader_url and sync_interval <= 0:

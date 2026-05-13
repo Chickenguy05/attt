@@ -9,7 +9,7 @@ from typing import Any
 
 from checksum import calculate_chain_checksum
 from manager import ReplicaChainManager
-from peer_sync import PeerChain, choose_best_chain, fetch_peer_chain
+from peer_sync import PeerChain, choose_best_chain, fetch_peer_chain, trigger_leader_recovery
 from storage import JSONChainStorage, safe_write_json
 from verify import verify_chain
 
@@ -125,63 +125,51 @@ class RecoveryManager:
             return {"skipped": True, "reason": "no LEADER_URL", "replaced": False}
 
         peer = fetch_peer_chain(url)
-        if not peer.ok or peer.chain is None:
-            logger.debug("Đồng bộ leader bỏ qua: %s", peer.reason)
-            return {"ok": False, "reason": peer.reason, "replaced": False}
-
         remote = peer.chain
         local: list[dict[str, Any]] = list(self.storage.load().get("chain") or [])
         local_ok, _, _ = verify_chain(local) if local else (False, None, "empty")
 
-        trust_leader = os.environ.get("SYNC_TRUST_LEADER", "true").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        )
+        if not peer.ok or remote is None:
+            logger.warning("Leader chain invalid or unreachable: %s", peer.reason)
+            if local_ok:
+                recovered, recover_reason, recover_payload = trigger_leader_recovery(self.leader_url)
+                logger.warning("Trigger leader recover because leader invalid and replica valid: %s", recover_reason)
+                if not recovered:
+                    return {"ok": False, "reason": recover_reason, "replaced": False, "leader_recover": False}
+                # retry after leader recovery
+                peer = fetch_peer_chain(self.leader_url)
+                if not peer.ok or peer.chain is None:
+                    return {"ok": False, "reason": "leader_recovered_but_fetch_failed", "replaced": False, "leader_recover": True, "recover_payload": recover_payload}
+                remote = peer.chain
+            else:
+                recovered, recover_reason, recover_payload = trigger_leader_recovery(self.leader_url)
+                logger.warning("Trigger leader recover because both leader and replica invalid: %s", recover_reason)
+                if not recovered:
+                    return {"ok": False, "reason": recover_reason, "replaced": False, "leader_recover": False}
+                peer = fetch_peer_chain(self.leader_url)
+                if not peer.ok or peer.chain is None:
+                    return {"ok": False, "reason": "leader_recovered_but_fetch_failed", "replaced": False, "leader_recover": True, "recover_payload": recover_payload}
+                remote = peer.chain
 
-        # Local rỗng hoặc verify fail → tin leader
-        if not local or not local_ok:
+        local_chk = calculate_chain_checksum(local) if local else None
+        remote_chk = peer.checksum
+
+        # Local invalid or empty → lấy nguyên chain từ leader.
+        if not local_ok:
             self.manager.replace_chain(remote)
-            logger.info("Đồng bộ leader: thay toàn bộ chain (local không hợp lệ hoặc rỗng), len=%s", len(remote))
+            logger.info("Đồng bộ leader: thay toàn bộ chain vì local không hợp lệ hoặc rỗng, len=%s", len(remote))
             return {"ok": True, "action": "full_replace_invalid_local", "replaced": True, "length": len(remote)}
 
-        local_chk = calculate_chain_checksum(local)
+        if remote_chk == local_chk:
+            return {"ok": True, "action": "noop_identical", "replaced": False}
 
-        # Leader có nhiều block hơn
-        if len(remote) > len(local):
-            if self._prefix_hashes_match(local, remote, len(local)):
-                self.manager.replace_chain(remote)
-                logger.info("Đồng bộ leader: kéo dài chain %s -> %s", len(local), len(remote))
-                return {"ok": True, "action": "extend", "replaced": True, "length": len(remote)}
-            if trust_leader:
-                self.manager.replace_chain(remote)
-                logger.warning(
-                    "Đồng bộ leader: fork tại prefix — SYNC_TRUST_LEADER=on, ghi đè bằng chain leader len=%s",
-                    len(remote),
-                )
-                return {"ok": True, "action": "full_replace_fork", "replaced": True, "length": len(remote)}
-            logger.warning("Đồng bộ leader: fork, không ghi đè (đặt SYNC_TRUST_LEADER=true để theo leader)")
-            return {"ok": False, "reason": "divergence_prefix_mismatch", "replaced": False}
-
-        # Cùng độ dài
-        if len(remote) == len(local):
-            if peer.checksum == local_chk:
-                return {"ok": True, "action": "noop_identical", "replaced": False}
-            if trust_leader:
-                self.manager.replace_chain(remote)
-                logger.warning("Đồng bộ leader: cùng độ dài nhưng checksum khác — đã ghi đè theo leader")
-                return {"ok": True, "action": "replace_same_length", "replaced": True, "length": len(remote)}
-            logger.warning("Đồng bộ leader: checksum khác, không ghi đè (SYNC_TRUST_LEADER=false)")
-            return {"ok": False, "reason": "checksum_mismatch_same_length", "replaced": False}
-
-        # Leader ngắn hơn (chưa kịp hoặc replica đi trước) — không xóa block local
-        logger.debug(
-            "Đồng bộ leader: bỏ qua (leader ngắn hơn local: leader=%s local=%s)",
+        # Cả hai hợp lệ nhưng khác nhau -> replica tuân theo leader, ghi đè ngay lập tức.
+        self.manager.replace_chain(remote)
+        logger.warning(
+            "Đồng bộ leader: local và leader khác nhau nhưng đều hợp lệ — đã ghi đè theo leader len=%s",
             len(remote),
-            len(local),
         )
-        return {"ok": True, "action": "skip_leader_shorter", "replaced": False, "leader_len": len(remote), "local_len": len(local)}
+        return {"ok": True, "action": "replace_diff_valid", "replaced": True, "length": len(remote)}
 
     def recover(self) -> dict[str, Any]:
         try:

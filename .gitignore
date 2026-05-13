@@ -1,9 +1,5 @@
 __pycache__/
 *.py[cod]
-.venv/
-data/
-keys/
-.env
 # Cho phép commit file cấu hình mẫu của replica độc lập:
 !replica_new/.env
 frontend/node_modules/
