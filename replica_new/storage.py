@@ -95,6 +95,10 @@ class JSONChainStorage:
             return {"chain": [], "last_update": 0.0}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise StorageError(
+                f"Failed to load blockchain JSON: {self.path} - invalid JSON at line {exc.lineno} column {exc.colno}"
+            ) from exc
         except Exception as exc:
             raise StorageError(f"Failed to load blockchain JSON: {self.path}") from exc
 

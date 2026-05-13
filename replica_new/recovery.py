@@ -10,7 +10,7 @@ from typing import Any
 from checksum import calculate_chain_checksum
 from manager import ReplicaChainManager
 from peer_sync import PeerChain, choose_best_chain, fetch_peer_chain, trigger_leader_recovery
-from storage import JSONChainStorage, safe_write_json
+from storage import JSONChainStorage, StorageError, safe_write_json
 from verify import verify_chain
 
 logger = logging.getLogger(__name__)
@@ -36,9 +36,29 @@ class RecoveryManager:
         safe_write_json(path, payload)
         return path
 
+    def _archive_corrupted_storage(self, exc: Exception) -> Path:
+        ts = int(time.time())
+        out_dir = self.root_dir / "corrupted"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / f"blockchain_corrupted_{ts}.json"
+        try:
+            raw = self.storage.path.read_text(encoding="utf-8", errors="replace")
+            path.write_text(raw, encoding="utf-8", newline="\n")
+        except Exception:
+            logger.exception("Failed to archive corrupted storage file %s", self.storage.path)
+            raise RecoveryFailed(f"Cannot archive corrupted blockchain file: {exc}") from exc
+        return path
+
+    def _archive_current(self) -> Path:
+        try:
+            current = self.storage.load()
+            return self._archive(current)
+        except StorageError as exc:
+            logger.warning("Local blockchain.json is corrupted; archiving invalid file before recovery: %s", exc)
+            return self._archive_corrupted_storage(exc)
+
     def recover_from_backup(self) -> dict[str, Any]:
-        current = self.storage.load()
-        archived = self._archive(current)
+        archived = self._archive_current()
         backup_path = self.storage.backup_path
         if not backup_path.exists():
             raise RecoveryFailed("No backup available")
@@ -62,8 +82,7 @@ class RecoveryManager:
         return {"status": "recovered_from_backup", "archived": str(archived), "new_length": len(chain)}
 
     def recover_from_network(self) -> dict[str, Any]:
-        current = self.storage.load()
-        archived = self._archive(current)
+        archived = self._archive_current()
 
         sources: list[str] = []
         if self.leader_url:
@@ -126,8 +145,14 @@ class RecoveryManager:
 
         peer = fetch_peer_chain(url)
         remote = peer.chain
-        local: list[dict[str, Any]] = list(self.storage.load().get("chain") or [])
-        local_ok, _, _ = verify_chain(local) if local else (False, None, "empty")
+        try:
+            local = list(self.storage.load().get("chain") or [])
+        except StorageError as exc:
+            logger.warning("Local blockchain.json invalid or corrupted: %s", exc)
+            local = []
+            local_ok = False
+        else:
+            local_ok, _, _ = verify_chain(local) if local else (False, None, "empty")
 
         if not peer.ok or remote is None:
             logger.warning("Leader chain invalid or unreachable: %s", peer.reason)

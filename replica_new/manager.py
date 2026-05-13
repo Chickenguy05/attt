@@ -31,7 +31,10 @@ class ReplicaChainManager:
         self._cached_checksum_at: float = 0.0
 
     def ensure_genesis(self) -> None:
-        payload = self.storage.load()
+        try:
+            payload = self.storage.load()
+        except StorageError:
+            return
         if payload["chain"]:
             return
         genesis = asdict(create_genesis_block_fixed())
@@ -64,7 +67,10 @@ class ReplicaChainManager:
         return self._write_checksum(chain)
 
     def verify_local(self) -> tuple[bool, int | None, str]:
-        chain = self.load_chain()
+        try:
+            chain = self.load_chain()
+        except StorageError as exc:
+            return False, None, f"Storage load failed: {exc}"
         ok, bad, reason = verify_chain(chain)
         if not ok:
             return ok, bad, reason
